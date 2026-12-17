@@ -21,11 +21,15 @@
     What is removed (only when outdated):
       UvCache   environments and archives in the uv cache      -> folder deleted (uv rebuilds on demand)
       UvPython  uv-managed Python installs                      -> 'uv python uninstall', else folder deleted
-      Temp      environments left behind under %TEMP%           -> folder deleted
+      Temp      environments left behind under %TEMP% and in
+                Copilot CLI session folders (~\.copilot)        -> folder deleted
+      PreCommit hook environments in the pre-commit cache       -> folder deleted (pre-commit rebuilds on next run)
       UvTool    'uv tool install' environments (opt-in)         -> 'uv tool uninstall', else folder deleted
       Venv      any other virtual environment found (opt-in)    -> folder deleted
     Installed Pythons (python.org installer, Store, install manager) are reported, never removed:
     uninstall those through Settings > Apps, winget or 'py uninstall'.
+    The Python bundled with Azure CLI (Kind AzureCli) is reported too, never removed: it is
+    replaced by upgrading Azure CLI itself ('az upgrade' or 'winget upgrade Microsoft.AzureCLI').
 
     Nothing is deleted without confirmation. Run with -WhatIf first.
 
@@ -33,7 +37,7 @@
     Extra folders to scan besides the default locations, for example C:\source.
 
 .PARAMETER RemoveKind
-    Which kinds of findings may be removed. Default: UvCache, UvPython, Temp.
+    Which kinds of findings may be removed. Default: UvCache, UvPython, Temp, PreCommit.
     Everything else that is outdated is listed as ReportOnly.
 
 .PARAMETER MinimumVersion
@@ -93,8 +97,8 @@
 param(
     [string[]] $Path,
 
-    [ValidateSet('UvCache', 'UvPython', 'UvTool', 'Temp', 'Venv')]
-    [string[]] $RemoveKind = @('UvCache', 'UvPython', 'Temp'),
+    [ValidateSet('UvCache', 'UvPython', 'UvTool', 'Temp', 'PreCommit', 'Venv')]
+    [string[]] $RemoveKind = @('UvCache', 'UvPython', 'Temp', 'PreCommit'),
 
     [hashtable] $MinimumVersion = @{},
 
@@ -262,6 +266,9 @@ Add-Location (Get-UvDir 'cache', 'dir') 'UvCache'
 Add-Location $myUvPythonDir 'UvPython'
 Add-Location $myUvToolDir 'UvTool'
 Add-Location ([IO.Path]::GetTempPath()) 'Temp'
+# pre-commit honours PRE_COMMIT_HOME, then XDG_CACHE_HOME, then ~\.cache.
+if ($env:PRE_COMMIT_HOME) { Add-Location $env:PRE_COMMIT_HOME 'PreCommit' }
+if ($env:XDG_CACHE_HOME)  { Add-Location (Join-Path $env:XDG_CACHE_HOME 'pre-commit') 'PreCommit' }
 
 # Default locations, per profile. $null = classify by content (Venv or Installed).
 $perProfile = @(
@@ -271,6 +278,8 @@ $perProfile = @(
     @('AppData\Roaming\uv\tools',                   'UvTool'),
     @('AppData\Roaming\uv\data\tools',              'UvTool'),
     @('AppData\Local\Temp',                         'Temp'),
+    @('.copilot\session-state',                     'Temp'),       # scratch environments left by Copilot CLI sessions
+    @('.cache\pre-commit',                          'PreCommit'),  # <repo>\py_env-python3.x hook environments
     @('AppData\Local\pip',                          $null),        # pip cache: wheels and HTTP responses
     @('AppData\Local\pypa',                         $null),        # virtualenv app-data
     @('AppData\Local\pipx',                         $null),
@@ -299,6 +308,9 @@ foreach ($userProfile in $profiles) {
 foreach ($programFiles in $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
     if ($programFiles -and [IO.Directory]::Exists($programFiles)) {
         foreach ($dir in [IO.Directory]::EnumerateDirectories($programFiles, 'Python*')) { Add-Location $dir $null }
+        # Azure CLI ships its own Python in ...\Azure\CLI2. The parent is the scan root so that
+        # CLI2 is reported as one folder. Never in -RemoveKind: always report-only.
+        Add-Location (Join-Path $programFiles 'Microsoft SDKs\Azure') 'AzureCli'
     }
 }
 foreach ($extra in @($Path | Where-Object { $_ })) {
@@ -506,6 +518,13 @@ foreach ($pair in @(@('WouldRemove', 'would be removed (-WhatIf)'), @('Removed',
 if (-not $ShowAll -and (& $count Status Current) -gt 0) { Write-Verbose 'Use -ShowAll to list the current ones too.' }
 if (@($sorted | Where-Object { $_.Kind -eq 'UvPython' -and $_.Status -eq 'Outdated' }).Count -gt 0) {
     Write-Verbose "Tip: install the replacement with 'uv python install <series>' (for example 3.13); 'uv self update' keeps uv itself current."
+}
+
+if (@($sorted | Where-Object { $_.Kind -eq 'AzureCli' -and $_.Status -eq 'Outdated' }).Count -gt 0) {
+    Write-Verbose "Tip: the Azure CLI Python is replaced by upgrading Azure CLI: 'az upgrade' or 'winget upgrade Microsoft.AzureCLI'."
+}
+if (@($sorted | Where-Object { $_.Kind -eq 'PreCommit' -and $_.Status -eq 'Outdated' }).Count -gt 0) {
+    Write-Verbose 'Tip: pre-commit rebuilds a hook environment with the Python it finds on PATH, so update that one first.'
 }
 
 if ($ShowAll) { $sorted } else { $sorted | Where-Object Status -ne 'Current' }
